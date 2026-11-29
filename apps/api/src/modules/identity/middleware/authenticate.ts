@@ -1,6 +1,8 @@
 import type { NextFunction, Request, Response } from "express";
 
 import { Membership } from "../models/Membership.js";
+import { Organization } from "../models/Organization.js";
+import { User } from "../models/User.js";
 import { verifyAccessToken } from "../token.js";
 import { principalFromActiveMembership } from "../current-principal.js";
 
@@ -40,6 +42,25 @@ export async function authenticate(
   if (!principal) {
     response.status(403).json({
       error: { code: "TENANT_ACCESS_DENIED", message: "This user no longer has an active membership in the current tenant." },
+    });
+    return;
+  }
+
+  const [organization, user] = await Promise.all([
+    Organization.findOne({ _id: claims.tenantId, status: "active" }).select("_id").lean(),
+    User.findOne({ _id: claims.userId, status: "active" }).select("_id").lean(),
+  ]);
+
+  if (!organization) {
+    response.status(403).json({
+      error: { code: "TENANT_ACCESS_DENIED", message: "The current organization is not active." },
+    });
+    return;
+  }
+
+  if (!user) {
+    response.status(401).json({
+      error: { code: "ACCOUNT_UNAVAILABLE", message: "The account is not available." },
     });
     return;
   }
