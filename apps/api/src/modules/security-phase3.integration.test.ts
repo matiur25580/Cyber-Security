@@ -60,6 +60,7 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
   const viewerId = new Types.ObjectId();
   const tenantBManagerId = new Types.ObjectId();
   const suspendedManagerId = new Types.ObjectId();
+  const disabledUserId = new Types.ObjectId();
 
   await Promise.all([Organization.init(), User.init(), Membership.init(), Session.init(), AuditLog.init(), AuditHead.init(), SecurityEvent.init(), DetectionFinding.init()]);
   await Organization.create([
@@ -72,12 +73,14 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
     { _id: viewerId, emailNormalized: `viewer-${randomUUID()}@example.test`, displayName: "Viewer A", passwordHash: "test-hash", status: "active" },
     { _id: tenantBManagerId, emailNormalized: `manager-b-${randomUUID()}@example.test`, displayName: "Manager B", passwordHash: "test-hash", status: "active" },
     { _id: suspendedManagerId, emailNormalized: `suspended-${randomUUID()}@example.test`, displayName: "Suspended Manager", passwordHash: "test-hash", status: "active" },
+    { _id: disabledUserId, emailNormalized: `disabled-${randomUUID()}@example.test`, displayName: "Disabled User", passwordHash: "test-hash", status: "disabled" },
   ]);
   await Membership.create([
     { tenantId: tenantA, userId: managerId, roles: ["soc_manager"], status: "active" },
     { tenantId: tenantA, userId: viewerId, roles: ["viewer"], status: "active" },
     { tenantId: tenantB, userId: tenantBManagerId, roles: ["soc_manager"], status: "active" },
     { tenantId: suspendedTenant, userId: suspendedManagerId, roles: ["soc_manager"], status: "active" },
+    { tenantId: tenantA, userId: disabledUserId, roles: ["viewer"], status: "active" },
   ]);
 
   const app = express();
@@ -119,6 +122,11 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
     tenantId: suspendedTenant.toHexString(),
     roles: ["soc_manager"],
   });
+  const disabledUserToken = await createAccessToken({
+    userId: disabledUserId.toHexString(),
+    tenantId: tenantA.toHexString(),
+    roles: ["viewer"],
+  });
 
     await t.test("active session restoration returns the current user and organization", async () => {
       const response = await fetch(`${baseUrl}/auth/me`, {
@@ -139,6 +147,13 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
       assert.equal(denied.status, 403);
       const deniedBody = await denied.json() as { error: { code: string } };
       assert.equal(deniedBody.error.code, "TENANT_ACCESS_DENIED");
+
+      const disabledUserResponse = await fetch(`${baseUrl}/dashboard/overview`, {
+        headers: { authorization: `Bearer ${disabledUserToken}` },
+      });
+      assert.equal(disabledUserResponse.status, 401);
+      const disabledUserBody = await disabledUserResponse.json() as { error: { code: string } };
+      assert.equal(disabledUserBody.error.code, "ACCOUNT_UNAVAILABLE");
 
       const refreshToken = createRefreshToken();
       const tokenFamilyId = randomUUID();
