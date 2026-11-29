@@ -3,6 +3,8 @@ import { Types } from "mongoose";
 
 import { AuditService } from "../../audit/audit-service.js";
 import { Membership } from "../models/Membership.js";
+import { Organization } from "../models/Organization.js";
+import { User } from "../models/User.js";
 import { hasPermission, type Permission, type SystemRole } from "../roles.js";
 import { rejectTenantOverride } from "../tenant-scope.js";
 
@@ -33,6 +35,15 @@ export async function validateActiveMembership(principal: AuthenticatedPrincipal
   }).lean();
 
   if (!membership) {
+    throw new Error("TENANT_ACCESS_DENIED");
+  }
+
+  const [organization, user] = await Promise.all([
+    Organization.findOne({ _id: new Types.ObjectId(principal.tenantId), status: "active" }).select("_id").lean(),
+    User.findOne({ _id: new Types.ObjectId(principal.userId), status: "active" }).select("_id").lean(),
+  ]);
+
+  if (!organization || !user) {
     throw new Error("TENANT_ACCESS_DENIED");
   }
 }
