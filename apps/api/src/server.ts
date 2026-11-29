@@ -12,6 +12,8 @@ import { isAllowedOrigin } from "./config/origin-policy.js";
 import { authRouter } from "./modules/identity/auth.routes.js";
 import { attachRequestContext } from "./modules/identity/request-context.js";
 import { Membership } from "./modules/identity/models/Membership.js";
+import { Organization } from "./modules/identity/models/Organization.js";
+import { User } from "./modules/identity/models/User.js";
 import { authorizeSocketTenantSubscription } from "./modules/identity/socket-tenant.js";
 import { verifyAccessToken } from "./modules/identity/token.js";
 import { auditRouter } from "./modules/audit/audit.routes.js";
@@ -124,13 +126,17 @@ io.use(async (socket, next) => {
 
   try {
     const principal = await verifyAccessToken(suppliedToken);
-    const membership = await Membership.findOne({
-    userId: new Types.ObjectId(principal.userId),
-    tenantId: new Types.ObjectId(principal.tenantId),
-      status: "active",
-    }).lean();
+    const [membership, organization, user] = await Promise.all([
+      Membership.findOne({
+        userId: new Types.ObjectId(principal.userId),
+        tenantId: new Types.ObjectId(principal.tenantId),
+        status: "active",
+      }).lean(),
+      Organization.findOne({ _id: new Types.ObjectId(principal.tenantId), status: "active" }).select("_id").lean(),
+      User.findOne({ _id: new Types.ObjectId(principal.userId), status: "active" }).select("_id").lean(),
+    ]);
 
-    if (!membership) {
+    if (!membership || !organization || !user) {
       next(new Error("TENANT_ACCESS_DENIED"));
       return;
     }
