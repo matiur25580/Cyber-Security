@@ -26,7 +26,41 @@ function App() {
   const [findings, setFindings] = useState<FindingRow[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  const [restoringSession, setRestoringSession] = useState(true);
   const [lastUpdated, setLastUpdated] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    const restoreSession = async () => {
+      try {
+        const refreshResponse = await fetch(`${API_BASE}/auth/refresh`, {
+          method: "POST",
+          credentials: "include",
+        });
+        if (!refreshResponse.ok) return;
+
+        const refreshBody = await refreshResponse.json() as { data: { accessToken: string } };
+        const meResponse = await fetch(`${API_BASE}/auth/me`, {
+          headers: { authorization: `Bearer ${refreshBody.data.accessToken}` },
+          credentials: "include",
+        });
+        if (!meResponse.ok) throw new Error("Your saved session is no longer available.");
+
+        const meBody = await meResponse.json() as { data: { user: User; organization: Organization } };
+        if (!active) return;
+        setAccessToken(refreshBody.data.accessToken);
+        setUser(meBody.data.user);
+        setOrganization(meBody.data.organization);
+        setTenantSlug(meBody.data.organization.slug);
+      } catch (cause) {
+        if (active) setError(cause instanceof Error ? cause.message : "Unable to restore your session.");
+      } finally {
+        if (active) setRestoringSession(false);
+      }
+    };
+    void restoreSession();
+    return () => { active = false; };
+  }, []);
 
   const loadOverview = useCallback(async (token: string) => {
     const response = await fetch(`${API_BASE}/dashboard/overview`, {
@@ -99,6 +133,17 @@ function App() {
       await fetch(`${API_BASE}/auth/logout`, { method: "POST", credentials: "include", headers: { authorization: `Bearer ${accessToken}` } }).catch(() => undefined);
     }
     setAccessToken(null); setUser(null); setOrganization(null); setOverview(null);
+  }
+
+  if (restoringSession) {
+    return <main className="auth-shell">
+      <section className="auth-card">
+        <div className="brand-mark">S</div>
+        <p className="eyebrow">SECURITY OPERATIONS PLATFORM</p>
+        <h1>Sentinel Command</h1>
+        <p className="muted">Restoring your secure session…</p>
+      </section>
+    </main>;
   }
 
   if (!accessToken) {

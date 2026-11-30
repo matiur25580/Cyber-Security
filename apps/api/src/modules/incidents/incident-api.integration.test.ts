@@ -10,6 +10,8 @@ import { AuditHead } from "../audit/models/AuditHead.js";
 import { AuditLog } from "../audit/models/AuditLog.js";
 import { attachRequestContext } from "../identity/request-context.js";
 import { Membership } from "../identity/models/Membership.js";
+import { Organization } from "../identity/models/Organization.js";
+import { User } from "../identity/models/User.js";
 import { createAccessToken } from "../identity/token.js";
 import { incidentRouter } from "./incident.routes.js";
 import { Incident } from "./models/Incident.js";
@@ -25,6 +27,15 @@ test("incident API enforces tenant isolation and audited workflow transitions", 
     const tenantB = new Types.ObjectId();
     const managerA = new Types.ObjectId();
     const managerB = new Types.ObjectId();
+    await Promise.all([Organization.init(), User.init(), Membership.init()]);
+    await Organization.create([
+      { _id: tenantA, name: "Incident Tenant A", slug: `incident-a-${randomUUID().slice(0, 8)}`, status: "active" },
+      { _id: tenantB, name: "Incident Tenant B", slug: `incident-b-${randomUUID().slice(0, 8)}`, status: "active" },
+    ]);
+    await User.create([
+      { _id: managerA, emailNormalized: `manager-a-${randomUUID()}@example.test`, displayName: "Manager A", passwordHash: "test-hash", status: "active" },
+      { _id: managerB, emailNormalized: `manager-b-${randomUUID()}@example.test`, displayName: "Manager B", passwordHash: "test-hash", status: "active" },
+    ]);
     await Membership.create([
       { tenantId: tenantA, userId: managerA, roles: ["soc_manager"], status: "active" },
       { tenantId: tenantB, userId: managerB, roles: ["soc_manager"], status: "active" },

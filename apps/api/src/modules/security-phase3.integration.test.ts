@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import cookieParser from "cookie-parser";
 import { randomUUID } from "node:crypto";
 import { createServer } from "node:http";
 import test from "node:test";
@@ -11,7 +12,13 @@ import { AuditHead } from "./audit/models/AuditHead.js";
 import { auditRouter } from "./audit/audit.routes.js";
 import { attachRequestContext } from "./identity/request-context.js";
 import { Membership } from "./identity/models/Membership.js";
-import { createAccessToken } from "./identity/token.js";
+import { Organization } from "./identity/models/Organization.js";
+import { User } from "./identity/models/User.js";
+import { Session } from "./identity/models/Session.js";
+import { authRouter } from "./identity/auth.routes.js";
+import { createAccessToken, createRefreshToken, hashRefreshToken } from "./identity/token.js";
+import { refreshCookieName, refreshLifetimeMs } from "./identity/session-security.js";
+import { env } from "../config/env.js";
 import { eventRouter } from "./events/event.routes.js";
 import { detectionRouter } from "./detection/detection.routes.js";
 import { DetectionFinding } from "./detection/models/DetectionFinding.js";
@@ -48,19 +55,39 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
 
   const tenantA = new Types.ObjectId();
   const tenantB = new Types.ObjectId();
+  const suspendedTenant = new Types.ObjectId();
   const managerId = new Types.ObjectId();
   const viewerId = new Types.ObjectId();
   const tenantBManagerId = new Types.ObjectId();
+  const suspendedManagerId = new Types.ObjectId();
+  const disabledUserId = new Types.ObjectId();
+
+  await Promise.all([Organization.init(), User.init(), Membership.init(), Session.init(), AuditLog.init(), AuditHead.init(), SecurityEvent.init(), DetectionFinding.init()]);
+  await Organization.create([
+    { _id: tenantA, name: "Tenant A", slug: `tenant-a-${randomUUID().slice(0, 8)}`, status: "active" },
+    { _id: tenantB, name: "Tenant B", slug: `tenant-b-${randomUUID().slice(0, 8)}`, status: "active" },
+    { _id: suspendedTenant, name: "Suspended Tenant", slug: `suspended-${randomUUID().slice(0, 8)}`, status: "suspended" },
+  ]);
+  await User.create([
+    { _id: managerId, emailNormalized: `manager-${randomUUID()}@example.test`, displayName: "Manager A", passwordHash: "test-hash", status: "active" },
+    { _id: viewerId, emailNormalized: `viewer-${randomUUID()}@example.test`, displayName: "Viewer A", passwordHash: "test-hash", status: "active" },
+    { _id: tenantBManagerId, emailNormalized: `manager-b-${randomUUID()}@example.test`, displayName: "Manager B", passwordHash: "test-hash", status: "active" },
+    { _id: suspendedManagerId, emailNormalized: `suspended-${randomUUID()}@example.test`, displayName: "Suspended Manager", passwordHash: "test-hash", status: "active" },
+    { _id: disabledUserId, emailNormalized: `disabled-${randomUUID()}@example.test`, displayName: "Disabled User", passwordHash: "test-hash", status: "disabled" },
+  ]);
   await Membership.create([
     { tenantId: tenantA, userId: managerId, roles: ["soc_manager"], status: "active" },
     { tenantId: tenantA, userId: viewerId, roles: ["viewer"], status: "active" },
     { tenantId: tenantB, userId: tenantBManagerId, roles: ["soc_manager"], status: "active" },
+    { tenantId: suspendedTenant, userId: suspendedManagerId, roles: ["soc_manager"], status: "active" },
+    { tenantId: tenantA, userId: disabledUserId, roles: ["viewer"], status: "active" },
   ]);
-  await Promise.all([AuditLog.init(), AuditHead.init(), SecurityEvent.init(), Membership.init(), DetectionFinding.init()]);
 
   const app = express();
   app.use(attachRequestContext);
   app.use(express.json({ limit: "256kb" }));
+  app.use(cookieParser());
+  app.use("/api/v1/auth", authRouter);
   app.use("/api/v1/audit", auditRouter);
   app.use("/api/v1/events", eventRouter);
   app.use("/api/v1/detections", detectionRouter);
@@ -90,6 +117,67 @@ test("MongoDB audit and event API integration", { skip: !mongoUri }, async (t) =
     tenantId: tenantB.toHexString(),
     roles: ["soc_manager"],
   });
+  const suspendedTenantToken = await createAccessToken({
+    userId: suspendedManagerId.toHexString(),
+    tenantId: suspendedTenant.toHexString(),
+    roles: ["soc_manager"],
+  });
+  const disabledUserToken = await createAccessToken({
+    userId: disabledUserId.toHexString(),
+    tenantId: tenantA.toHexString(),
+    roles: ["viewer"],
+  });
+
+    await t.test("active session restoration returns the current user and organization", async () => {
+      const response = await fetch(`${baseUrl}/auth/me`, {
+        headers: { authorization: `Bearer ${managerToken}` },
+      });
+      assert.equal(response.status, 200);
+      const body = await response.json() as { data: { user: { id: string }; organization: { id: string; name: string; slug: string } } };
+      assert.equal(body.data.user.id, managerId.toHexString());
+      assert.equal(body.data.organization.id, tenantA.toHexString());
+      assert.equal(body.data.organization.name, "Tenant A");
+      assert.match(body.data.organization.slug, /^tenant-a-/);
+    });
+
+    await t.test("suspended tenants cannot use existing access tokens or rotate refresh sessions", async () => {
+      const denied = await fetch(`${baseUrl}/dashboard/overview`, {
+        headers: { authorization: `Bearer ${suspendedTenantToken}` },
+      });
+      assert.equal(denied.status, 403);
+      const deniedBody = await denied.json() as { error: { code: string } };
+      assert.equal(deniedBody.error.code, "TENANT_ACCESS_DENIED");
+
+      const disabledUserResponse = await fetch(`${baseUrl}/dashboard/overview`, {
+        headers: { authorization: `Bearer ${disabledUserToken}` },
+      });
+      assert.equal(disabledUserResponse.status, 401);
+      const disabledUserBody = await disabledUserResponse.json() as { error: { code: string } };
+      assert.equal(disabledUserBody.error.code, "ACCOUNT_UNAVAILABLE");
+
+      const refreshToken = createRefreshToken();
+      const tokenFamilyId = randomUUID();
+      await Session.create({
+        userId: suspendedManagerId,
+        tenantId: suspendedTenant,
+        refreshTokenHash: hashRefreshToken(refreshToken),
+        tokenFamilyId,
+        expiresAt: new Date(Date.now() + refreshLifetimeMs),
+        lastUsedAt: new Date(),
+      });
+      const refresh = await fetch(`${baseUrl}/auth/refresh`, {
+        method: "POST",
+        headers: {
+          origin: env.WEB_ORIGIN,
+          cookie: `${refreshCookieName}=${refreshToken}`,
+        },
+      });
+      assert.equal(refresh.status, 401);
+      const refreshBody = await refresh.json() as { error: { code: string } };
+      assert.equal(refreshBody.error.code, "SESSION_ACCESS_REVOKED");
+      const revokedSession = await Session.findOne({ tokenFamilyId });
+      assert.ok(revokedSession?.revokedAt);
+    });
 
     await t.test("audit creation serializes concurrent tenant writes and verifies integrity", async () => {
       await Promise.all(Array.from({ length: 5 }, (_, index) => AuditService.append({

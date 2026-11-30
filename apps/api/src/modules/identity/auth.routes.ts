@@ -252,14 +252,17 @@ router.post("/refresh", requireTrustedOrigin, async (request, response) => {
     return;
   }
 
-  const membership = await Membership.findOne({
-    tenantId: existing.tenantId,
-    userId: existing.userId,
-    status: "active",
-  }).lean();
-  const user = await User.findOne({ _id: existing.userId, status: "active" }).lean();
+  const [membership, user, organization] = await Promise.all([
+    Membership.findOne({
+      tenantId: existing.tenantId,
+      userId: existing.userId,
+      status: "active",
+    }).lean(),
+    User.findOne({ _id: existing.userId, status: "active" }).lean(),
+    Organization.findOne({ _id: existing.tenantId, status: "active" }).lean(),
+  ]);
 
-  if (!membership || !user || membership.roles.length === 0) {
+  if (!membership || !user || !organization || membership.roles.length === 0) {
     await revokeSessionFamily(existing.tokenFamilyId, now);
     await AuditService.append({
       organizationId: existing.tenantId.toString(),
@@ -414,9 +417,12 @@ router.post("/logout-all", authenticate, async (request, response) => {
 
 router.get("/me", authenticate, async (request, response) => {
   const principal = request.principal!;
-  const user = await User.findOne({ _id: principal.userId, status: "active" }).lean();
+  const [user, organization] = await Promise.all([
+    User.findOne({ _id: principal.userId, status: "active" }).lean(),
+    Organization.findOne({ _id: principal.tenantId, status: "active" }).lean(),
+  ]);
 
-  if (!user) {
+  if (!user || !organization) {
     response.status(401).json({
       error: { code: "ACCOUNT_UNAVAILABLE", message: "The account is not available." },
     });
@@ -426,6 +432,7 @@ router.get("/me", authenticate, async (request, response) => {
   response.status(200).json({
     data: {
       user: { id: user._id.toString(), email: user.emailNormalized, displayName: user.displayName },
+      organization: { id: organization._id.toString(), name: organization.name, slug: organization.slug },
       tenantId: principal.tenantId,
       roles: principal.roles,
     },
