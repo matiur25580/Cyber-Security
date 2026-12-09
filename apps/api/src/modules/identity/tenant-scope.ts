@@ -1,4 +1,4 @@
-import { Types, type FilterQuery } from "mongoose";
+import { Types, type QueryFilter } from "mongoose";
 
 export interface TenantOwned {
   tenantId: Types.ObjectId;
@@ -54,13 +54,13 @@ export function rejectTenantOverride(
 // Centralize tenant scoping in database filters to prevent cross-organization record access.
 export function withTenantScope<T extends TenantOwned | OrganizationOwned>(
   tenantId: string,
-  filter: FilterQuery<T> = {},
+  filter: QueryFilter<T> = {},
   scopeField: "tenantId" | "organizationId" = "tenantId",
-): FilterQuery<T> {
+): QueryFilter<T> {
   const validTenantId = normalizeTenantId(tenantId);
 
   return {
     ...filter,
     [scopeField]: new Types.ObjectId(validTenantId),
-  } as FilterQuery<T>;
+  } as QueryFilter<T>;
 }
