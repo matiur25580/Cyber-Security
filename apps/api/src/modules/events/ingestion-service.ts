@@ -29,12 +29,12 @@ export class EventIngestionService {
       : undefined;
 
     try {
-      const event = await SecurityEvent.create({
+      const event = await new SecurityEvent({
         organizationId: organization,
         ...normalized,
         idempotencyKeyHash,
         idempotencyPayloadHash,
-      });
+      }).save();
       return { event: event.toObject() as unknown as Record<string, unknown>, duplicate: false, conflict: false };
     } catch (error) {
       if (!isDuplicateKeyError(error)) throw error;

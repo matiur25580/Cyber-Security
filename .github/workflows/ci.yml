@@ -47,6 +47,9 @@ jobs:
       - name: Install dependencies
         run: pnpm install --no-frozen-lockfile
 
+      - name: Production dependency audit
+        run: pnpm audit --prod
+
       - name: Run unit and MongoDB integration tests
         run: pnpm test
 

@@ -201,7 +201,7 @@ export class AuditService {
       });
       const entryHash = calculateAuditEntryHash(hashFields);
 
-      const [created] = await AuditLog.create([{
+      const created = await new AuditLog({
         organizationId,
         actorUserId: hashFields.actorUserId ? new Types.ObjectId(hashFields.actorUserId) : undefined,
         actorRole: hashFields.actorRole,
@@ -218,7 +218,7 @@ export class AuditService {
         previousHash: hashFields.previousHash,
         entryHash,
         chainIndex,
-      }]);
+      }).save();
 
       await AuditHead.updateOne(
         { organizationId, lockOwner: owner },
